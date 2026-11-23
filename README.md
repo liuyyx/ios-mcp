@@ -1,10 +1,18 @@
 # ios-mcp
 
-通过 USB 控制 iPhone 的 [MCP](https://modelcontextprotocol.io/) server，基于
+通过 USB 控制 iPhone 和 iPad 的 [MCP](https://modelcontextprotocol.io/) server，基于
 [pymobiledevice3](https://github.com/doronz88/pymobiledevice3) 实现。支持
-**iOS 17+**，可以给 Claude Desktop、Cursor 或任何 MCP 客户端使用。
+**iOS / iPadOS 17+**，可以给 Claude Desktop、Cursor 或任何 MCP 客户端使用。
 
 完整调用流程、参数和返回结构见 [MCP 操作文档](MCP_OPERATIONS.md)。
+
+点击、滑动、滚动和视觉定位使用当前截图方向的逻辑点；旋转或切换显示缩放后，
+无需重启 MCP。旋转后请先重新截图，不要继续使用上一个方向读到的坐标。
+需要 Windows 实时画面和鼠标、键盘操控时可另开 [Pane](https://github.com/teyboxv1/pane-iphone-mirror-windows)；
+其 HEVC 实时画面需要 iOS / iPadOS 27+，本机界面默认在 `http://127.0.0.1:8765/`。
+
+实机验证：iPad Pro 11 英寸（第 4 代）、iPadOS 27.0、USB、Safari 100% 缩放。
+Tap Lab 在四种设备方向各点击 9 个目标，均为 9/9 命中，单轮 P95 为 0.22–0.29 CSS px。
 
 ## 功能
 

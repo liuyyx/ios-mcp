@@ -54,7 +54,7 @@ from pymobiledevice3.remote.remote_service_discovery import (
 )
 
 from .device import IosMcpError, friendly_error, get_rsd
-from .screen import screen_size
+from .screen import screen_geometry
 
 logger = logging.getLogger(__name__)
 
@@ -244,9 +244,11 @@ class HidController:
 
     @staticmethod
     def _normalise(
-        x: float, y: float, width: int, height: int
+        x: float, y: float, width: int, height: int, rotation: Optional[int] = 0
     ) -> tuple[int, int]:
         """把逻辑点坐标转换成 HID 的 0–65535 归一化坐标。"""
+        if rotation is None:
+            raise IosMcpError("无法读取 iPad 屏幕方向。请保持设备亮屏并解锁后重试。")
         if width <= 0 or height <= 0:
             raise IosMcpError(f"无效的屏幕尺寸：{width}x{height}")
         if not (0 <= x <= width and 0 <= y <= height):
@@ -254,15 +256,20 @@ class HidController:
                 f"坐标 ({x}, {y}) 超出逻辑分辨率 {width}x{height}。"
                 "请先用 `ios_screen_size` 确认尺寸。"
             )
-        hid_x = round(x / width * _HID_MAX)
-        hid_y = round(y / height * _HID_MAX)
-        return min(max(hid_x, 0), _HID_MAX), min(max(hid_y, 0), _HID_MAX)
+        u, v = x / width, y / height
+        if rotation == 90:
+            u, v = v, 1 - u
+        elif rotation == 180:
+            u, v = 1 - u, 1 - v
+        elif rotation == 270:
+            u, v = 1 - v, u
+        return round(u * _HID_MAX), round(v * _HID_MAX)
 
     async def tap(self, x: int, y: int, udid: str = "") -> None:
         """在逻辑坐标 (x, y) 点击一次。"""
         rsd = await get_rsd(udid)
-        width, height = await screen_size(udid)
-        hid_x, hid_y = self._normalise(x, y, width, height)
+        width, height, rotation = await screen_geometry(rsd)
+        hid_x, hid_y = self._normalise(x, y, width, height, rotation)
 
         async with self._lock:
             service = await self._ensure_session_locked(rsd)
@@ -288,9 +295,9 @@ class HidController:
     ) -> None:
         """从 (x1, y1) 滑到 (x2, y2)，默认耗时 300ms。"""
         rsd = await get_rsd(udid)
-        width, height = await screen_size(udid)
-        start = self._normalise(x1, y1, width, height)
-        end = self._normalise(x2, y2, width, height)
+        width, height, rotation = await screen_geometry(rsd)
+        start = self._normalise(x1, y1, width, height, rotation)
+        end = self._normalise(x2, y2, width, height, rotation)
         duration_ms = max(50, min(int(duration_ms), 10_000))
 
         async with self._lock:
@@ -346,7 +353,7 @@ class HidController:
         amount = max(1, min(int(amount), 10))
 
         rsd = await get_rsd(udid)
-        width, height = await screen_size(udid)
+        width, height, rotation = await screen_geometry(rsd)
         distance = round(min(width, height) * _SCROLL_DISTANCE_RATIO)
         half = round(distance / 2)
 
@@ -358,9 +365,9 @@ class HidController:
         }
         dx1, dy1, dx2, dy2 = offsets[direction]
         start = self._normalise(
-            width / 2 + dx1, height / 2 + dy1, width, height
+            width / 2 + dx1, height / 2 + dy1, width, height, rotation
         )
-        end = self._normalise(width / 2 + dx2, height / 2 + dy2, width, height)
+        end = self._normalise(width / 2 + dx2, height / 2 + dy2, width, height, rotation)
 
         async with self._lock:
             service = await self._ensure_session_locked(rsd)
