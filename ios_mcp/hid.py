@@ -30,6 +30,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import math
 import os
 from typing import Any, Optional
 
@@ -70,6 +71,11 @@ def _env_float(name: str, default: float) -> float:
 HID_IDLE_SECONDS = _env_float("IOS_MCP_HID_IDLE_SECONDS", 120.0)
 #: 建立 HID 会话（含媒体流鉴权）的超时。
 HID_SESSION_TIMEOUT = 30.0
+#: 新建 HID 会话后的预热时间（秒）。dtuhidd 从建立 surface 到 backboardd 开始
+#: 接受事件之间有一小段窗口，期间发送的触摸会被静默丢弃。
+HID_WARMUP_SECONDS = _env_float("IOS_MCP_HID_WARMUP_SECONDS", 0.15)
+#: 一次点击中手指按住的时长（秒）。太短会被 UIKit 当成意外触碰而忽略。
+HID_TAP_HOLD_SECONDS = _env_float("IOS_MCP_TAP_HOLD_SECONDS", 0.06)
 #: 触摸归一化坐标的最大值。
 _HID_MAX = 65535
 #: 单帧间隔（约 60fps）。
@@ -189,6 +195,10 @@ class HidController:
         self._rsd = rsd
         self._keyboard_id = None
         logger.info("HID 会话已建立（设备 %s）", getattr(rsd, "udid", "?"))
+        if HID_WARMUP_SECONDS > 0:
+            # 新 surface 刚挂上时首个触摸事件会被丢弃，这里先让 backboardd
+            # 完成接管；否则冷启动后的第一次 tap 会"成功返回但不生效"。
+            await asyncio.sleep(HID_WARMUP_SECONDS)
         return service
 
     async def _close_session_locked(self) -> None:
@@ -251,6 +261,8 @@ class HidController:
             raise IosMcpError("无法读取 iPad 屏幕方向。请保持设备亮屏并解锁后重试。")
         if width <= 0 or height <= 0:
             raise IosMcpError(f"无效的屏幕尺寸：{width}x{height}")
+        if not math.isfinite(x) or not math.isfinite(y):
+            raise IosMcpError("坐标必须是有限数值，不能是 NaN 或 Infinity。")
         if not (0 <= x <= width and 0 <= y <= height):
             raise IosMcpError(
                 f"坐标 ({x}, {y}) 超出逻辑分辨率 {width}x{height}。"
@@ -265,7 +277,7 @@ class HidController:
             u, v = 1 - v, u
         return round(u * _HID_MAX), round(v * _HID_MAX)
 
-    async def tap(self, x: int, y: int, udid: str = "") -> None:
+    async def tap(self, x: float, y: float, udid: str = "") -> None:
         """在逻辑坐标 (x, y) 点击一次。"""
         rsd = await get_rsd(udid)
         width, height, rotation = await screen_geometry(rsd)
@@ -277,7 +289,7 @@ class HidController:
                 await service.send_touchscreen(
                     TOUCHSCREEN_STATE_CONTACT, hid_x, hid_y
                 )
-                await asyncio.sleep(0.05)
+                await asyncio.sleep(HID_TAP_HOLD_SECONDS)
                 await service.send_touchscreen(
                     TOUCHSCREEN_STATE_RELEASE, hid_x, hid_y
                 )
@@ -286,10 +298,10 @@ class HidController:
 
     async def swipe(
         self,
-        x1: int,
-        y1: int,
-        x2: int,
-        y2: int,
+        x1: float,
+        y1: float,
+        x2: float,
+        y2: float,
         duration_ms: int = 300,
         udid: str = "",
     ) -> None:
@@ -398,9 +410,11 @@ class HidController:
                 if ascii_only:
                     for char in text:
                         usage, shift = ASCII_TO_HID[char]
-                        keys = [usage]
                         if shift:
-                            keys.append(KEY_LEFT_SHIFT)
+                            # iOS 会忽略与字符键同时首次到达的 Shift；先单独按下修饰键。
+                            await service.send_keyboard(keyboard_id, (KEY_LEFT_SHIFT,))
+                            await asyncio.sleep(0.015)
+                        keys = [KEY_LEFT_SHIFT, usage] if shift else [usage]
                         await service.send_keyboard(keyboard_id, keys)
                         await asyncio.sleep(0.015)
                         await service.send_keyboard(keyboard_id, ())

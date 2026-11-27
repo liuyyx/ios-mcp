@@ -1,9 +1,9 @@
-"""通过 pymobiledevice3 控制 iPhone 的 MCP server。
+"""MCP server for controlling an iPhone through pymobiledevice3.
 
-对外入口：
+Entry points:
 
-    python -m ios_mcp.server          # stdio（给 Claude Desktop / Cursor）
-    ios-mcp --help                   # 安装后等价入口
+    python -m ios_mcp.server          # stdio for MCP clients
+    ios-mcp --help                   # equivalent after installation
 """
 
 __version__ = "0.1.0"

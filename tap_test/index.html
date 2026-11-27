@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f3f1ea">
+  <title>Tap Lab · ios-mcp</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <div>
+      <p class="eyebrow">IOS-MCP / METROLOGY 01</p>
+      <h1>Tap Lab</h1>
+    </div>
+    <button id="language" class="button button-quiet" type="button" aria-label="Switch language">中文</button>
+  </header>
+
+  <main>
+    <section class="control-strip" aria-label="Test controls" data-i18n-aria="controls">
+      <p class="instruction" data-i18n="instruction">Tap the crosshair. Each tap moves it.</p>
+      <div class="controls">
+        <label class="select-label">
+          <span data-i18n="tolerance">Hit tolerance</span>
+          <select id="tolerance">
+            <option value="4">±4 px</option>
+            <option value="8" selected>±8 px</option>
+            <option value="12">±12 px</option>
+            <option value="22">±22 px</option>
+          </select>
+        </label>
+        <button id="reset" class="button button-quiet" type="button" data-i18n="reset">Reset</button>
+        <button id="export" class="button button-dark" type="button" data-i18n="export">Export JSON</button>
+      </div>
+    </section>
+
+    <div class="workspace">
+      <section class="instrument-panel" aria-label="Tap accuracy target area" data-i18n-aria="targetArea">
+        <div class="panel-heading">
+          <span data-i18n="target">Target</span>
+          <output id="target-coordinate">01 / 09</output>
+        </div>
+        <div id="board" class="board">
+          <div class="board-grid" aria-hidden="true"></div>
+          <div id="target" class="target" aria-hidden="true">
+            <span class="target-ring"></span>
+            <span class="target-horizontal"></span>
+            <span class="target-vertical"></span>
+            <span class="target-core"></span>
+          </div>
+          <div id="landing" class="landing" aria-hidden="true"></div>
+          <div id="board-empty" class="board-empty" data-i18n="boardHint">Your landing point will appear here</div>
+        </div>
+        <div class="last-reading" aria-live="polite">
+          <span data-i18n="lastError">Last error</span>
+          <output id="last-error">—</output>
+          <span id="last-detail" class="last-detail">ΔX — · ΔY —</span>
+        </div>
+      </section>
+
+      <aside class="metrics-panel" aria-label="Measurement results" data-i18n-aria="results">
+        <div class="metrics-heading">
+          <span data-i18n="measurements">Measurements</span>
+          <span class="live-indicator"><i></i><span data-i18n="live">LIVE</span></span>
+        </div>
+        <dl class="metrics">
+          <div class="metric metric-primary">
+            <dt data-i18n="meanError">Mean error</dt>
+            <dd><output id="mean-error">—</output><span class="unit">px</span></dd>
+          </div>
+          <div class="metric">
+            <dt data-i18n="samples">Samples</dt>
+            <dd><output id="sample-count">0</output><span class="unit">/ 9</span></dd>
+          </div>
+          <div class="metric">
+            <dt data-i18n="p95">P95 error</dt>
+            <dd><output id="p95-error">—</output><span class="unit">px</span></dd>
+          </div>
+          <div class="metric">
+            <dt data-i18n="hitRate">Hit rate</dt>
+            <dd><output id="hit-rate">—</output><span class="unit">%</span></dd>
+          </div>
+          <div class="metric metric-bias">
+            <dt data-i18n="bias">Mean bias (X / Y)</dt>
+            <dd class="bias-value"><output id="bias-x">—</output><span>/</span><output id="bias-y">—</output><span class="unit">px</span></dd>
+          </div>
+        </dl>
+        <div class="reading-note">
+          <span class="note-mark">i</span>
+          <p data-i18n="note">CSS pixels equal iOS logical points at default zoom. Keep browser zoom at 100%.</p>
+        </div>
+      </aside>
+    </div>
+
+    <section class="history-panel">
+      <div class="panel-heading">
+        <span data-i18n="history">Recent samples</span>
+        <span id="device-info" class="device-info"></span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th data-i18n="sample">Sample</th><th>ΔX</th><th>ΔY</th><th data-i18n="distance">Distance</th><th data-i18n="result">Result</th></tr>
+          </thead>
+          <tbody id="history">
+            <tr class="empty-row"><td colspan="5" data-i18n="noSamples">No samples yet</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <span data-i18n="footer">Local-only measurement · No data leaves this browser</span>
+    <a href="https://github.com/liuyyx/ios-mcp">ios-mcp</a>
+  </footer>
+</body>
+</html>

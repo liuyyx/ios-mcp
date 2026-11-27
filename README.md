@@ -1,5 +1,7 @@
 # ios-mcp
 
+**[English](README.en.md) | 简体中文**
+
 通过 USB 控制 iPhone 和 iPad 的 [MCP](https://modelcontextprotocol.io/) server，基于
 [pymobiledevice3](https://github.com/doronz88/pymobiledevice3) 实现。支持
 **iOS / iPadOS 17+**，可以给 Claude Desktop、Cursor 或任何 MCP 客户端使用。
@@ -21,17 +23,19 @@ Tap Lab 在四种设备方向各点击 9 个目标，均为 9/9 命中，单轮 
 | `ios_list_devices` | — | JSON 数组：`udid` / `name` / `ios_version` / `connected` |
 | `ios_screenshot` | `udid: str = "", image_format: str = "png"` | 尺寸说明 + PNG/JPEG 图片（物理像素） |
 | `ios_screenshot_base64` | `udid: str = ""` | 纯 base64 PNG（物理像素，无 `data:` 前缀） |
-| `ios_tap` | `x: int, y: int, udid: str = "", settle_ms: int = 600` | 成功/失败；成功时附操作后 JPEG 截图 |
-| `ios_swipe` | `x1, y1, x2, y2: int, duration_ms: int = 300, udid: str = "", settle_ms: int = 600` | 成功/失败；成功时附操作后 JPEG 截图 |
+| `ios_tap` | `x: float, y: float, udid: str = "", settle_ms: int = 600` | 成功/失败；成功时附操作后 JPEG 截图 |
+| `ios_zoom` | `x: float, y: float, radius: float = 24, scale: float = 6, grid_pt: float = 5, udid: str = ""` | 整屏缩略图（红色标出 ROI）+ 带逻辑点网格/刻度/十字的放大图，可直接读出精确坐标；调小 `radius` 再调用即二级放大 |
+| `ios_precise_tap` | `x: float, y: float, radius: float = 16, scale: float = 8, grid_pt: float = 2, udid: str = "", settle_ms: int = 600` | 点击后返回整屏缩略图 + 同区域放大对比图（左=点击前，右=点击后），落点是否命中一目了然 |
+| `ios_swipe` | `x1, y1, x2, y2: float, duration_ms: int = 300, udid: str = "", settle_ms: int = 600` | 成功/失败；成功时附操作后 JPEG 截图 |
 | `ios_scroll` | `direction: str, amount: int = 1, udid: str = "", settle_ms: int = 600` | 成功/失败；成功时附操作后 JPEG 截图 |
 | `ios_input_text` | `text: str, udid: str = "", settle_ms: int = 600` | 成功/失败；成功时附操作后 JPEG 截图 |
 | `ios_press_key` | `key: str, udid: str = "", settle_ms: int = 600` | 成功/失败；成功时附操作后 JPEG 截图（home / volume_up / volume_down / lock / siri） |
-| `ios_ocr` | `udid: str = ""` | 当前屏幕全部 OCR 文本及位置 |
-| `ios_find_text` | `text: str, udid: str = "", exact: bool = False` | 文本匹配项、像素框和逻辑点坐标 |
-| `ios_tap_text` | `text: str, udid: str = "", exact: bool = False, index: int = 0, offset_y: int = 0, settle_ms: int = 600` | 点击文本后返回成功消息和 JPEG 截图 |
+| `ios_ocr` | `udid: str = "", min_confidence: float = 0.0, region: list[float] \| None = None` | 当前屏幕 OCR 文本、置信度及位置 |
+| `ios_find_text` | `text: str, udid: str = "", exact: bool = False, min_confidence: float = 0.0, region: list[float] \| None = None` | 文本匹配项、像素框和小数逻辑点坐标 |
+| `ios_tap_text` | `text, udid, exact, index, offset_x, offset_y, settle_ms, min_confidence, region` | 点击文本后返回成功消息和 JPEG 截图 |
 | `ios_find_image` | `template_base64: str, udid: str = "", threshold: float = 0.8` | 模板匹配项、像素框和逻辑点坐标 |
 | `ios_tap_image` | `template_base64: str, udid: str = "", threshold: float = 0.8, index: int = 0, settle_ms: int = 600` | 点击模板匹配位置后返回成功消息和 JPEG 截图 |
-| `ios_describe` | `udid: str = "", max_texts: int = 80` | 同一张 PNG 截图及其 OCR JSON |
+| `ios_describe` | `udid: str = "", max_texts: int = 80, min_confidence: float = 0.0` | 同一张 PNG 截图及其 OCR JSON |
 | `ios_screen_size` | `udid: str = ""` | `{"width": 393, "height": 852}`（逻辑点） |
 
 所有 `udid` 参数都可以留空，此时使用第一台 USB 设备；也可以用环境变量
@@ -44,7 +48,7 @@ Tap Lab 在四种设备方向各点击 9 个目标，均为 9/9 命中，单轮 
 要求 **Python 3.11+**，并且已安装 `usbmuxd` 所需的环境（见下一节）。
 
 ```bash
-cd /home/liuyyx/projects/ios-mcp
+cd ios-mcp
 python3 -m venv .venv
 source .venv/bin/activate            # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
@@ -188,14 +192,49 @@ python -m ios_mcp.server --transport streamable-http --host 127.0.0.1 --port 800
 然后在 Cursor 的 MCP 设置中确认 `ios-control` 已连接（工具列表里应出现 15 个
 `ios_*` 工具）。
 
+## 其他 MCP 客户端
+
+以下命令中的 Python 路径均需替换为本机虚拟环境的绝对路径：
+
+```bash
+# Claude Code
+claude mcp add --transport stdio ios-control -- /absolute/path/to/.venv/bin/python -m ios_mcp.server
+
+# OpenAI Codex
+codex mcp add ios-control -- /absolute/path/to/.venv/bin/python -m ios_mcp.server
+```
+
+VS Code / Copilot 使用工作区根目录的 `.mcp.json`（或 Copilot 用户目录的 `mcp-config.json`）：
+
+```json
+{
+  "mcpServers": {
+    "ios-control": {
+      "type": "stdio",
+      "command": "/absolute/path/to/.venv/bin/python",
+      "args": ["-m", "ios_mcp.server"],
+      "cwd": "/absolute/path/to/ios-mcp",
+      "tools": ["*"]
+    }
+  }
+}
+```
+
+Gemini CLI 使用 `~/.gemini/settings.json` 的顶层 `mcpServers`，其 stdio 条目与上面的
+Cursor 配置相同。Windsurf、Cline 等采用 `mcpServers` 的客户端也可复用该条目。
+
+支持远程传输的客户端可连接 `http://127.0.0.1:8000/mcp`（Streamable HTTP，推荐）或
+`http://127.0.0.1:8000/sse`（旧客户端）。这只表示协议兼容；各客户端的权限确认、
+图片展示和工具命名策略仍由其自身决定。
+
 ---
 
 ## 坐标系统
 
 - `ios_screenshot` 返回的是**物理像素**，例如 iPhone 15 Pro 为 `1179×2556`。
-- `ios_tap` / `ios_swipe` / `ios_scroll` 接收**逻辑点**，例如 `393×852`。
+- `ios_tap` / `ios_swipe` / `ios_scroll` 接收**逻辑点**（坐标支持小数），例如 `393×852`。
   不确定时先调用 `ios_screen_size`。
-- HID 内部使用 `0..65535` 的归一化坐标：`norm_x = x / width`。
+- HID 内部使用 `0..65535` 的归一化坐标；从逻辑点直接计算，不做中间取整。
 - 坐标超出屏幕范围会返回明确错误，不会静默点击到边缘。
 - 当前按竖屏逻辑尺寸换算；设备旋转后如需精确坐标，请重新确认界面尺寸。
 
@@ -215,9 +254,21 @@ OCR 与模板定位结果同时包含 `pixel_box`（物理像素框）和 `point
 
 - `ios_describe()`：只截一次图，同时返回该图和 OCR JSON，适合先理解整个界面。
 - `ios_ocr()`：只返回当前屏幕识别到的全部文本及位置。
-- `ios_find_text("设置")`：按大小写不敏感的子串查找；传 `exact=True` 可要求完整匹配。
+- `ios_find_text("设置")`：按大小写不敏感的子串查找；传 `exact=True` 可要求完整匹配。匹配前会统一 Unicode 全角/半角并忽略空白，便于中英文界面混用。
+- `ios_ocr` / `ios_find_text` / `ios_tap_text` 可用 `min_confidence`（0–1）过滤低置信度结果，用 `region=[x, y, width, height]`（逻辑点）只识别指定区域，减少相邻图标或相似文字造成的误点。
+- 多个匹配项先用 `ios_find_text` 检查文本框，再用 `index`、区域或偏移明确选择，不要盲目点击合并文本的中心。
 - `ios_tap_text("设置")`：直接点击第一个匹配文本的中心；多个匹配时用 `index` 选择。
 - 主屏 app 名称位于图标下方，使用 `ios_tap_text("设置", offset_y=-48)` 可点击名称上方的图标本体。不同机型和布局可能需要调整这个逻辑点偏移。
+
+### 目视精确定位与点击
+
+从缩略图直接目测坐标容易偏差数像素。需要手动点击无文字目标时：
+
+1. `ios_zoom(x, y, radius=24)`：返回整屏缩略图（红框标出 ROI）和带逻辑点网格、绝对坐标刻度、蓝色十字的放大图。
+2. 需要更精确时，以读到的点为中心再 `ios_zoom(x, y, radius=8)` 做二级放大。
+3. `ios_tap(x, y)` 点击；若怀疑偏了，用 `ios_precise_tap(x, y, radius=16)` 点击并直接看到落点标记是否与指定坐标重合。
+
+放大图刻度单位始终是**逻辑点**，蓝色十字标记你传入的 `(x, y)`；每格间隔由 `grid_pt` 指定（默认 5 点）。
 
 ### 图像模板定位
 
@@ -233,6 +284,16 @@ OCR 与模板定位结果同时包含 `pixel_box`（物理像素框）和 `point
 - `ios_screenshot(image_format="png")` 返回无损 PNG；传 `image_format="jpeg"` 可减小传输体积。
 - `ios_screenshot_base64()` 保留旧的纯 base64 PNG 接口，便于调用方自行保存或处理原始数据。
 - 点击、滑动、滚动、输入和按键成功后默认等待 600ms，再返回 JPEG q=85 反馈图；`settle_ms=0` 表示立即截图。操作成功但截图失败时仍返回操作成功消息，并附上截图失败原因。
+
+### 真机点击精度测试（Tap Lab）
+
+仓库包含无需构建的双语测试页 `tap_test/`，会记录 9 个目标的实际落点、ΔX / ΔY、距离、P95 和命中率，并可导出 JSON。
+
+```bash
+python -m http.server 8765 --bind 0.0.0.0 --directory tap_test
+```
+
+让 iPhone 和电脑连接同一局域网，在 Safari 打开 `http://<电脑局域网-IP>:8765`，保持浏览器缩放为 100%，再用 `ios_tap` 或 `ios_tap_text` 点击准星。Windows 首次监听时只允许专用网络，不要把该端口暴露到公网。
 
 ---
 

@@ -2,7 +2,7 @@
 
 **Owner:** ios-mcp contributors  
 **版本：** 1.0  
-**最近验证：** 2026-11-18
+**最近验证：** 2026-11-19
 
 本文面向 MCP 客户端和 AI agent，说明如何通过 `ios-control` 查看并操作 iPhone。安装、开发者模式、DDI、usbmuxd 与客户端配置见 [README](README.md)。
 
@@ -27,7 +27,7 @@
 ### 2.1 坐标
 
 - 截图和 `pixel_box` 使用**物理像素**。
-- 点击、滑动、滚动及 `point` 使用**逻辑点**。
+- 点击、滑动、滚动及 `point` 使用**逻辑点**；点击和滑动坐标支持小数，转换到 HID 前不做中间取整。
 - `ios_screen_size` 返回逻辑尺寸；`ios_screenshot` 返回物理像素尺寸。
 - OCR 和模板工具返回的 `point` 已完成换算，可直接点击，不要再次除以缩放倍率。
 
@@ -44,6 +44,8 @@
 - `ios_press_key`
 - `ios_tap_text`
 - `ios_tap_image`
+- `ios_zoom`（返回 PNG，不是操作后截图）
+- `ios_precise_tap`（点击后返回 PNG 放大对比图）
 
 返回内容固定为：
 
@@ -51,8 +53,20 @@
 2. `ImageContent`：JPEG q=85 的操作后截图。
 
 `settle_ms` 默认 `600`，传 `0` 表示操作后立即截图。**每次点击都已带截图，不要重复调用 `ios_screenshot` 来确认同一次点击。**
-
 如果操作成功但反馈截图失败，结果仍保留操作成功文本，并追加 `（截图失败：原因）`，不会把已执行的操作误报为失败。
+
+### 2.2.1 目视精确定位
+
+`ios_zoom(x, y, radius=24, scale=6, grid_pt=5)` 返回：
+
+1. `TextContent`：ROI 逻辑边界、实际倍数、放大图每逻辑点对应的像素数及换算公式；
+2. `ImageContent`：整屏缩略图（红框标出 ROI）；
+3. `ImageContent`：放大图，网格按逻辑点绘制，刻度标签是绝对坐标，蓝色十字标记传入的 `(x, y)`。
+
+调小 `radius` 再调用一次即为二级放大。`ios_precise_tap(x, y, radius=16, scale=8, grid_pt=2)` 点击后返回缩略图与同区域放大对比图（左=点击前，右=点击后），可直接看到落点与指定坐标是否重合。
+
+放大图的标签始终是逻辑点，不需要再做像素换算。
+
 
 ### 2.3 截图不保存到磁盘
 
@@ -162,9 +176,9 @@ server 不创建截图文件。截图仅在内存中转换为 PNG/JPEG，再以 
 
 返回纯 base64 PNG 字符串，不带 `data:` 前缀。仅在调用方需要原始截图数据时使用；普通看图优先 `ios_screenshot`。
 
-#### `ios_describe(udid="", max_texts=80)`
+#### `ios_describe(udid="", max_texts=80, min_confidence=0.0)`
 
-只截一次图，同时返回该 PNG 和 OCR JSON。JSON 字段：
+只截一次图，同时返回该 PNG 和 OCR JSON。`min_confidence` 按 0–1 的置信度过滤文本。JSON 字段：
 
 - `pixel_size` / `point_size`：两套坐标尺寸；
 - `count`：识别到的文本总数；
@@ -207,11 +221,12 @@ server 不创建截图文件。截图仅在内存中转换为 PNG/JPEG，再以 
 
 ### 4.3 OCR 视觉定位
 
-#### `ios_ocr(udid="")`
+#### `ios_ocr(udid="", min_confidence=0.0, region=None)`
 
-只返回当前屏幕全部 OCR 结果，不返回图片。需要同时看图时使用 `ios_describe`。
+只返回当前屏幕 OCR 结果，不返回图片。需要同时看图时使用 `ios_describe`。
+`min_confidence` 按 0–1 过滤结果；`region=[x, y, width, height]` 用逻辑点限制识别区域。
 
-#### `ios_find_text(text, udid="", exact=false)`
+#### `ios_find_text(text, udid="", exact=false, min_confidence=0.0, region=None)`
 
 返回：
 
@@ -219,6 +234,8 @@ server 不创建截图文件。截图仅在内存中转换为 PNG/JPEG，再以 
 {
   "query": "设置",
   "exact": false,
+  "min_confidence": 0.0,
+  "region": null,
   "pixel_size": {"width": 1125, "height": 2436},
   "point_size": {"width": 375, "height": 812},
   "count": 1,
@@ -227,20 +244,20 @@ server 不创建截图文件。截图仅在内存中转换为 PNG/JPEG，再以 
       "text": "设置",
       "confidence": 0.9991,
       "pixel_box": {"x": 916, "y": 976, "width": 79, "height": 45},
-      "point": {"x": 318, "y": 333}
+      "point": {"x": 318.5, "y": 332.83}
     }
   ]
 }
 ```
 
-默认执行大小写不敏感的子串匹配；`exact=true` 要求完整匹配。
+匹配前会统一 Unicode 全角/半角、大小写并忽略空白。默认执行子串匹配；`exact=true` 要求归一化后的完整匹配。
 
-#### `ios_tap_text(text, udid="", exact=false, index=0, offset_y=0, settle_ms=600)`
+#### `ios_tap_text(text, udid="", exact=false, index=0, offset_y=0, settle_ms=600, min_confidence=0.0, region=None, offset_x=0)`
 
-查找文本、点击其中心加上 `offset_y` 的位置，并返回点击后 JPEG。
+查找文本、点击其中心加上 `offset_x` / `offset_y` 的位置，并返回点击后 JPEG。
 
 - 无匹配：返回错误，并列出当前识别到的前几条文本；
-- 多个匹配：用 `index` 指定，从 0 开始；
+- 多个匹配：先检查文本框，再用 `index`、`region` 或偏移明确选择；
 - `index` 越界：返回错误并给出匹配总数。
 
 ### 4.4 模板图像定位
@@ -287,9 +304,9 @@ server 不创建截图文件。截图仅在内存中转换为 PNG/JPEG，再以 
 | 没有检测到设备 | 检查 USB 数据线、信任状态和 `ios_list_devices`；运行 `pymobiledevice3 usbmux list` |
 | 截图失败 | 解锁并亮屏；确认开发者模式和 DDI；根据返回的失败原因处理 |
 | 点击成功但看不到反馈图 | 检查结果是否包含截图失败说明；不要重复点击，先确认设备实际状态 |
-| OCR 找不到目标 | 用 `ios_describe` 查看实际识别文本；尝试更短子串，或改用模板匹配 |
+| OCR 找不到目标 | 用 `ios_describe` 查看实际识别文本；尝试更短子串、降低 `min_confidence`，或用 `region` 限定区域；仍无结果时改用模板匹配 |
 | 模板匹配为空 | 从当前设备重新截模板；必要时逐步降低 `threshold`，同时检查误匹配 |
-| 点击了错误匹配项 | 先调用查找工具检查 `count` 和坐标，再用明确的 `index` |
+| 点击了错误匹配项 | 先调用查找工具检查 `count` 和坐标，再用明确的 `index`、`region` 或偏移 |
 | 中文输入未进入目标 | 先点击输入框获得焦点；注意非 ASCII 输入会覆盖剪贴板 |
 | MCP 调用超时 | 首次 tunnel/OCR 初始化较慢；保持设备解锁，并将客户端超时提高到 120000ms |
 

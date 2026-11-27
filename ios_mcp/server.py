@@ -1,11 +1,11 @@
-"""MCP server 入口：把 iPhone 控制能力暴露成 MCP 工具。
+"""MCP server entry point for iPhone control over USB.
 
-运行方式::
+Run with::
 
-    python -m ios_mcp.server                     # stdio（Claude Desktop / Cursor）
-    python -m ios_mcp.server --transport sse     # HTTP/SSE，默认 127.0.0.1:8000
+    python -m ios_mcp.server                     # stdio for local MCP clients
+    python -m ios_mcp.server --transport sse     # HTTP/SSE on 127.0.0.1:8000
 
-也可以安装后直接运行 ``ios-mcp``。
+After installation, the equivalent command is ``ios-mcp``.
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ from mcp.server.fastmcp.server import Settings as _FastMCPSettings
 from mcp.types import CallToolResult, ImageContent, TextContent
 from PIL import Image
 
-from . import __version__, vision
+from . import __version__, magnify as magnify_mod, vision
 from .device import IosMcpError, friendly_error, list_ios_devices, manager
 from .hid import hid
 from .screen import capture_screenshot, screenshot_base64, screen_size
@@ -39,18 +39,26 @@ _FastMCPSettings.model_rebuild()
 logger = logging.getLogger(__name__)
 
 INSTRUCTIONS = """\
-这个 server 通过 USB 控制一台已配对、已解锁的 iPhone（iOS 17+）。
+Control one paired, unlocked iPhone (iOS 17+) over USB.
 
-- 工具参数使用逻辑点（ios_screen_size 可查），截图使用物理像素；OCR 和
-  模板匹配结果里的 point 已换算成逻辑点，可直接用于点击。
-- 点击、滑动、滚动、文本输入和按键工具会在操作后自动截图，并随成功消息
-  一起返回，可直接确认界面变化。
-- 定位优先调用 ios_describe 或 ios_find_text；主屏图标可用
-  ios_tap_text(label, offset_y=-48) 点击文字上方的图标。无文字图标先调用
-  ios_find_image 确认位置，再调用 ios_tap_image。
-- 触摸/键盘注入需要开发者模式；首次调用会建立媒体流以通过 HID 鉴权，
-  可能比后续调用慢 1–3 秒。
-- 若设备锁屏，请先解锁：锁屏状态下截图和触摸都会失败。
+- Tool coordinates use logical points; call ios_screen_size to query them.
+  Screenshots use physical pixels. The point returned by OCR and template
+  matching is already converted to logical points and can be tapped directly.
+- Tap, swipe, scroll, text input, and key tools automatically return a
+  post-action screenshot so you can verify the UI change.
+- Prefer ios_describe or ios_find_text for localization. For home-screen icons,
+  ios_tap_text(label, offset_y=-48) taps above the label. For unlabeled icons,
+  confirm the location with ios_find_image before calling ios_tap_image.
+- Guessing coordinates from a downscaled screenshot is unreliable. When you must
+  tap by hand, call ios_zoom first: it returns the full screen with a red ROI box
+  plus a magnified crop labelled in absolute logical points. Call it again with a
+  smaller radius for a second-level zoom, then tap the coordinate you read.
+- After a manual tap that may be off target, use ios_precise_tap: it taps and
+  returns the same region enlarged before and after, so the landing point is
+  visible and can be corrected immediately.
+- Touch and keyboard injection require Developer Mode. The first call opens a
+  media stream for HID authentication and may take 1-3 seconds longer.
+- Unlock the device first: screenshots and touches fail on the lock screen.
 """
 
 
@@ -125,13 +133,13 @@ async def _action_result(
 
 @mcp.tool()
 async def ios_list_devices() -> list[dict[str, Any]]:
-    """列出通过 USB 连接的 iPhone。
+    """List iPhones connected over USB.
 
-    返回 JSON 数组，每项包含：
-    - udid：设备唯一标识
-    - name：设备名称（未解锁/未信任时可能是占位名称）
-    - ios_version：iOS 版本，例如 "18.2"
-    - connected：当前是否连接
+    Return a JSON array. Each item contains:
+    - udid: unique device identifier
+    - name: device name (may be a placeholder while locked or untrusted)
+    - ios_version: iOS version, for example "18.2"
+    - connected: whether the device is currently connected
     """
     try:
         return await list_ios_devices()
@@ -141,10 +149,10 @@ async def ios_list_devices() -> list[dict[str, Any]]:
 
 @mcp.tool()
 async def ios_screenshot(udid: str = "", image_format: str = "png") -> CallToolResult:
-    """截取 iPhone 当前屏幕，返回可渲染图片和物理像素尺寸。
+    """Capture the current iPhone screen and return an image and pixel size.
 
-    :param udid: 目标设备 UDID；留空表示第一台 USB 设备。
-    :param image_format: png（无损，默认）或 jpeg（体积更小）。
+    :param udid: target device UDID; empty selects the first USB device.
+    :param image_format: png (lossless, default) or jpeg (smaller).
     """
     try:
         png = await capture_screenshot(udid)
@@ -169,9 +177,9 @@ async def ios_screenshot(udid: str = "", image_format: str = "png") -> CallToolR
 
 @mcp.tool()
 async def ios_screenshot_base64(udid: str = "") -> str:
-    """需要原始数据时，截取屏幕并返回纯 base64 PNG（不带 data: 前缀）。
+    """Return a screenshot as raw base64 PNG without a data: prefix.
 
-    :param udid: 目标设备 UDID；留空表示第一台 USB 设备。
+    :param udid: target device UDID; empty selects the first USB device.
     """
     try:
         return await screenshot_base64(udid)
@@ -181,14 +189,17 @@ async def ios_screenshot_base64(udid: str = "") -> str:
 
 @mcp.tool()
 async def ios_tap(
-    x: int, y: int, udid: str = "", settle_ms: int = 600
+    x: float, y: float, udid: str = "", settle_ms: int = 600
 ) -> CallToolResult:
-    """在屏幕的逻辑坐标 (x, y) 处点击一次，并返回操作后的截图。
+    """Tap logical point (x, y) once and return a post-action screenshot.
 
-    :param x: 逻辑点 X 坐标（0 到屏幕宽度）。
-    :param y: 逻辑点 Y 坐标（0 到屏幕高度）。
-    :param udid: 目标设备 UDID；留空表示第一台 USB 设备。
-    :param settle_ms: 操作后等待 UI 动画再截图的毫秒数，0 表示立即截图。
+    Fractional coordinates are preserved; no intermediate integer rounding is
+    applied before conversion to HID coordinates.
+
+    :param x: logical X coordinate, from 0 to the screen width.
+    :param y: logical Y coordinate, from 0 to the screen height.
+    :param udid: target device UDID; empty selects the first USB device.
+    :param settle_ms: UI settle delay before the screenshot; 0 captures now.
     """
     try:
         await hid.tap(x, y, udid)
@@ -197,25 +208,196 @@ async def ios_tap(
     return await _action_result(f"✅ 点击成功：({x}, {y})", udid, settle_ms)
 
 
+def _image_block(png: bytes, mime_type: str = "image/png") -> ImageContent:
+    """把 PNG 字节包成 MCP 图像内容。"""
+    return ImageContent(
+        type="image",
+        data=base64.b64encode(png).decode("ascii"),
+        mimeType=mime_type,
+    )
+
+
+def _png_bytes(image: Image.Image) -> bytes:
+    """把 PIL 图像编码为 PNG。"""
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+async def _grab(udid: str) -> tuple[Image.Image, tuple[int, int]]:
+    """截一张图并返回 (图像, 物理像素尺寸)。"""
+    png = await capture_screenshot(udid)
+    with Image.open(io.BytesIO(png)) as image:
+        photo = image.convert("RGB")
+    return photo, photo.size
+
+
+def _zoom_summary(title: str, zoom: magnify_mod.Zoom, note: str = "") -> str:
+    """放大结果的可读说明，包含坐标换算公式。"""
+    roi = zoom.roi
+    lines = [
+        title,
+        f"ROI（逻辑点）：x {roi.left_pt:.1f}–{roi.right_pt:.1f}，"
+        f"y {roi.top_pt:.1f}–{roi.bottom_pt:.1f}",
+        f"放大 {zoom.scale:.2f}x；1 逻辑点 = {zoom.px_per_pt:.2f} 放大图像素"
+        f"（放大图 {zoom.image.width}×{zoom.image.height}）",
+        f"换算：逻辑点 X = {roi.left_pt:.1f} + 放大图像素 X / "
+        f"{zoom.px_per_pt:.2f}；逻辑点 Y = {roi.top_pt:.1f} + "
+        f"放大图像素 Y / {zoom.px_per_pt:.2f}",
+    ]
+    if note:
+        lines.append(note)
+    return "\n".join(lines)
+
+
+@mcp.tool()
+async def ios_zoom(
+    x: float,
+    y: float,
+    radius: float = 24.0,
+    scale: float = 6.0,
+    grid_pt: float = 5.0,
+    udid: str = "",
+) -> CallToolResult:
+    """Zoom into one screen region: full screenshot with ROI box + magnified crop.
+
+    The magnified crop is drawn in logical points: every grid cell is ``grid_pt``
+    points, the labels are absolute logical coordinates, and a blue crosshair
+    marks (x, y). Read the exact coordinate off the labels, then call ios_tap.
+
+    For a second-level zoom, call again with a smaller ``radius`` (for example 8)
+    around the point you just read.
+
+    :param x: center X in logical points.
+    :param y: center Y in logical points.
+    :param radius: half width of the region in logical points (2-400).
+    :param scale: requested magnification; width stays within 720-1400 pixels.
+    :param grid_pt: grid spacing in logical points.
+    :param udid: target device UDID; empty selects the first USB device.
+    """
+    try:
+        photo, pixel_size = await _grab(udid)
+        point_size = await screen_size(udid)
+        roi = magnify_mod.compute_roi(x, y, radius, pixel_size, point_size)
+        zoom = magnify_mod.magnify(
+            photo, roi, scale=scale, grid_pt=grid_pt, marker_pt=(x, y)
+        )
+        thumb = magnify_mod.thumbnail_with_roi(photo, roi)
+    except Exception as exc:  # noqa: BLE001
+        _fail(exc)
+
+    summary = _zoom_summary(
+        f"✅ 放大预览：中心 ({x}, {y})，半径 {radius} 逻辑点",
+        zoom,
+        note="再调用一次 ios_zoom 并调小 radius，即可二级放大。",
+    )
+    return CallToolResult(
+        content=[
+            TextContent(type="text", text=summary),
+            _image_block(_png_bytes(thumb)),
+            _image_block(_png_bytes(zoom.image)),
+        ]
+    )
+
+
+@mcp.tool()
+async def ios_precise_tap(
+    x: float,
+    y: float,
+    radius: float = 16.0,
+    scale: float = 8.0,
+    grid_pt: float = 2.0,
+    udid: str = "",
+    settle_ms: int = 600,
+) -> CallToolResult:
+    """Tap (x, y) and show the same region enlarged before and after the tap.
+
+    The result contains the full screenshot with the ROI box plus two magnified
+    crops of the same region (left: before, right: after). Use it when a plain
+    ios_tap misses: the landing point and the UI response are directly visible,
+    and the grid labels let you correct the coordinate and tap again.
+
+    :param x: logical X of the tap point.
+    :param y: logical Y of the tap point.
+    :param radius: half width of the enlarged region in logical points.
+    :param scale: requested magnification; width stays within 720-1400 pixels.
+    :param grid_pt: grid spacing in logical points.
+    :param udid: target device UDID; empty selects the first USB device.
+    :param settle_ms: UI settle delay before the after screenshot.
+    """
+    try:
+        before, pixel_size = await _grab(udid)
+        point_size = await screen_size(udid)
+        roi = magnify_mod.compute_roi(x, y, radius, pixel_size, point_size)
+        before_zoom = magnify_mod.magnify(
+            before, roi, scale=scale, grid_pt=grid_pt, marker_pt=(x, y)
+        )
+    except Exception as exc:  # noqa: BLE001
+        _fail(exc)
+
+    try:
+        await hid.tap(x, y, udid)
+    except Exception as exc:  # noqa: BLE001
+        _fail(exc)
+
+    if settle_ms > 0:
+        await asyncio.sleep(settle_ms / 1000)
+
+    try:
+        after, after_size = await _grab(udid)
+        if after_size != pixel_size:
+            roi = magnify_mod.compute_roi(
+                x, y, radius, after_size, point_size
+            )
+        after_zoom = magnify_mod.magnify(
+            after, roi, scale=scale, grid_pt=grid_pt, marker_pt=(x, y)
+        )
+        comparison = magnify_mod.side_by_side(before_zoom.image, after_zoom.image)
+        thumb = magnify_mod.thumbnail_with_roi(after, roi)
+    except Exception as exc:  # noqa: BLE001 - 点击已生效，不因对比图失败而报错
+        summary = str(friendly_error(exc)).strip().splitlines()[0]
+        return CallToolResult(
+            content=[
+                TextContent(
+                    type="text",
+                    text=f"✅ 点击成功：({x}, {y})\n（对比图生成失败：{summary}）",
+                )
+            ]
+        )
+
+    summary = _zoom_summary(
+        f"✅ 精确点击：({x}, {y})；对比图左 = 点击前，右 = 点击后",
+        before_zoom,
+        note="若右图落点仍偏，按标签读到正确坐标后用同一工具再点一次。",
+    )
+    return CallToolResult(
+        content=[
+            TextContent(type="text", text=summary),
+            _image_block(_png_bytes(thumb)),
+            _image_block(_png_bytes(comparison)),
+        ]
+    )
+
+
 @mcp.tool()
 async def ios_swipe(
-    x1: int,
-    y1: int,
-    x2: int,
-    y2: int,
+    x1: float,
+    y1: float,
+    x2: float,
+    y2: float,
     duration_ms: int = 300,
     udid: str = "",
     settle_ms: int = 600,
 ) -> CallToolResult:
-    """从 (x1, y1) 滑动到 (x2, y2)，并返回操作后的截图。
+    """Swipe from (x1, y1) to (x2, y2), then return a screenshot.
 
-    :param x1: 起点逻辑 X 坐标。
-    :param y1: 起点逻辑 Y 坐标。
-    :param x2: 终点逻辑 X 坐标。
-    :param y2: 终点逻辑 Y 坐标。
-    :param duration_ms: 滑动耗时（毫秒），默认 300，范围 50–10000。
-    :param udid: 目标设备 UDID；留空表示第一台 USB 设备。
-    :param settle_ms: 操作后等待 UI 动画再截图的毫秒数，0 表示立即截图。
+    :param x1: start logical X coordinate.
+    :param y1: start logical Y coordinate.
+    :param x2: end logical X coordinate.
+    :param y2: end logical Y coordinate.
+    :param duration_ms: gesture duration in milliseconds, clamped to 50-10000.
+    :param udid: target device UDID; empty selects the first USB device.
+    :param settle_ms: UI settle delay before the screenshot; 0 captures now.
     """
     try:
         await hid.swipe(x1, y1, x2, y2, duration_ms, udid)
@@ -232,12 +414,12 @@ async def ios_swipe(
 async def ios_scroll(
     direction: str, amount: int = 1, udid: str = "", settle_ms: int = 600
 ) -> CallToolResult:
-    """从屏幕中心向指定方向滑动，滚动页面内容，并返回操作后的截图。
+    """Swipe from the screen center to scroll content, then return a screenshot.
 
-    :param direction: up / down / left / right（也接受 上/下/左/右）。
-    :param amount: 连续滑动次数，1–10，默认 1。
-    :param udid: 目标设备 UDID；留空表示第一台 USB 设备。
-    :param settle_ms: 操作后等待 UI 动画再截图的毫秒数，0 表示立即截图。
+    :param direction: up / down / left / right (Chinese directions also work).
+    :param amount: number of consecutive swipes, from 1 to 10.
+    :param udid: target device UDID; empty selects the first USB device.
+    :param settle_ms: UI settle delay before the screenshot; 0 captures now.
     """
     try:
         await hid.scroll(direction, amount, udid)
@@ -250,14 +432,15 @@ async def ios_scroll(
 async def ios_input_text(
     text: str, udid: str = "", settle_ms: int = 600
 ) -> CallToolResult:
-    """向当前焦点输入文本，并返回操作后的截图。
+    """Type into the current focus and return a post-action screenshot.
 
-    ASCII 字符通过虚拟键盘输入；包含中文等非 ASCII 字符时，会写入 iPhone
-    剪贴板并模拟 Cmd+V（会覆盖设备原剪贴板内容）。
+    ASCII uses a virtual keyboard. Text containing non-ASCII characters is
+    written to the iPhone clipboard and pasted with Cmd+V, overwriting the
+    previous clipboard contents.
 
-    :param text: 要输入的文本。
-    :param udid: 目标设备 UDID；留空表示第一台 USB 设备。
-    :param settle_ms: 操作后等待 UI 动画再截图的毫秒数，0 表示立即截图。
+    :param text: text to enter; newline and tab are supported for ASCII input.
+    :param udid: target device UDID; empty selects the first USB device.
+    :param settle_ms: UI settle delay before the screenshot; 0 captures now.
     """
     try:
         await hid.input_text(text, udid)
@@ -270,11 +453,11 @@ async def ios_input_text(
 async def ios_press_key(
     key: str, udid: str = "", settle_ms: int = 600
 ) -> CallToolResult:
-    """按下并松开一个 iPhone 硬件按键，并返回操作后的截图。
+    """Press and release an iPhone hardware key, then return a screenshot.
 
-    :param key: home / volume_up / volume_down / lock / siri。
-    :param udid: 目标设备 UDID；留空表示第一台 USB 设备。
-    :param settle_ms: 操作后等待 UI 动画再截图的毫秒数，0 表示立即截图。
+    :param key: home / volume_up / volume_down / lock / siri.
+    :param udid: target device UDID; empty selects the first USB device.
+    :param settle_ms: UI settle delay before the screenshot; 0 captures now.
     """
     try:
         await hid.press_key(key, udid)
@@ -284,29 +467,45 @@ async def ios_press_key(
 
 
 @mcp.tool()
-async def ios_ocr(udid: str = "") -> dict[str, Any]:
-    """识别当前屏幕文本，返回像素框和可直接点击的逻辑点坐标。
+async def ios_ocr(
+    udid: str = "",
+    min_confidence: float = 0.0,
+    region: Optional[list[float]] = None,
+) -> dict[str, Any]:
+    """Recognize screen text and return pixel boxes and tappable logical points.
 
-    :param udid: 目标设备 UDID；留空表示第一台 USB 设备。
+    :param udid: target device UDID; empty selects the first USB device.
+    :param min_confidence: minimum OCR confidence from 0 to 1; 0 keeps all.
+    :param region: optional [x, y, width, height] crop in logical points.
     """
     try:
-        return await vision.ocr_screen_payload(udid)
+        return await vision.ocr_screen_payload(udid, min_confidence, region)
     except Exception as exc:  # noqa: BLE001
         _fail(exc)
 
 
 @mcp.tool()
 async def ios_find_text(
-    text: str, udid: str = "", exact: bool = False
+    text: str,
+    udid: str = "",
+    exact: bool = False,
+    min_confidence: float = 0.0,
+    region: Optional[list[float]] = None,
 ) -> dict[str, Any]:
-    """在当前屏幕查找文本并返回匹配位置。
+    """Find text on the current screen and return matching locations.
 
-    :param text: 要查找的文本。
-    :param udid: 目标设备 UDID；留空表示第一台 USB 设备。
-    :param exact: True 表示完整匹配；False 表示大小写不敏感的子串匹配。
+    Matching normalizes Unicode width, case, and whitespace.
+
+    :param text: text to find.
+    :param udid: target device UDID; empty selects the first USB device.
+    :param exact: True requires a full normalized match; False allows substrings.
+    :param min_confidence: minimum OCR confidence from 0 to 1.
+    :param region: optional [x, y, width, height] crop in logical points.
     """
     try:
-        return await vision.find_text_payload(text, udid, exact)
+        return await vision.find_text_payload(
+            text, udid, exact, min_confidence, region
+        )
     except Exception as exc:  # noqa: BLE001
         _fail(exc)
 
@@ -317,25 +516,34 @@ async def ios_tap_text(
     udid: str = "",
     exact: bool = False,
     index: int = 0,
-    offset_y: int = 0,
+    offset_y: float = 0,
     settle_ms: int = 600,
+    min_confidence: float = 0.0,
+    region: Optional[list[float]] = None,
+    offset_x: float = 0,
 ) -> CallToolResult:
-    """找到屏幕文本并点击其中心，然后返回操作后的截图。
+    """Find screen text, tap its center with optional offsets, and return a screenshot.
 
-    主屏图标通常可传 offset_y=-48，点击图标名称上方的图标本体。
+    For home-screen icons, offset_y=-48 usually taps the icon above its label.
+    Inspect multiple matches first; use index or region to disambiguate them.
 
-    :param text: 要查找并点击的文本。
-    :param udid: 目标设备 UDID；留空表示第一台 USB 设备。
-    :param exact: True 表示完整匹配；False 表示大小写不敏感的子串匹配。
-    :param index: 多个匹配项中的序号，从 0 开始。
-    :param offset_y: 相对文本中心的逻辑点纵向偏移，主屏图标可用 -48。
-    :param settle_ms: 操作后等待 UI 动画再截图的毫秒数，0 表示立即截图。
+    :param text: text to find and tap.
+    :param udid: target device UDID; empty selects the first USB device.
+    :param exact: True requires a full match; False allows substrings.
+    :param index: zero-based match index.
+    :param offset_y: vertical logical-point offset from the text center.
+    :param settle_ms: UI settle delay before the screenshot; 0 captures now.
+    :param min_confidence: minimum OCR confidence from 0 to 1.
+    :param region: optional [x, y, width, height] crop in logical points.
+    :param offset_x: horizontal logical-point offset from the text center.
     """
     try:
-        payload = await vision.find_text_payload(text, udid, exact)
+        payload = await vision.find_text_payload(
+            text, udid, exact, min_confidence, region
+        )
         count = payload["count"]
         if count == 0:
-            screen = await vision.ocr_screen_payload(udid)
+            screen = await vision.ocr_screen_payload(udid, min_confidence, region)
             recognized = "、".join(
                 item["text"] for item in screen["texts"][:5]
             ) or "无"
@@ -347,7 +555,7 @@ async def ios_tap_text(
                 f"文本 {text!r} 共有 {count} 个匹配项，index={index} 越界。"
             )
         point = payload["matches"][index]["point"]
-        tap_x, tap_y = point["x"], point["y"] + offset_y
+        tap_x, tap_y = point["x"] + offset_x, point["y"] + offset_y
         await hid.tap(tap_x, tap_y, udid)
     except Exception as exc:  # noqa: BLE001
         _fail(exc)
@@ -360,11 +568,11 @@ async def ios_tap_text(
 async def ios_find_image(
     template_base64: str, udid: str = "", threshold: float = 0.8
 ) -> dict[str, Any]:
-    """用模板图在当前屏幕做图像匹配，返回像素框和逻辑点坐标。
+    """Match a template image on the current screen and return locations.
 
-    :param template_base64: 模板 PNG/JPEG 的 base64，可带 data: 前缀。
-    :param udid: 目标设备 UDID；留空表示第一台 USB 设备。
-    :param threshold: 匹配阈值，范围建议 0–1，默认 0.8。
+    :param template_base64: base64 PNG/JPEG template, with optional data: prefix.
+    :param udid: target device UDID; empty selects the first USB device.
+    :param threshold: normalized correlation threshold from 0 to 1.
     """
     try:
         return await vision.find_image_payload(template_base64, udid, threshold)
@@ -380,13 +588,13 @@ async def ios_tap_image(
     index: int = 0,
     settle_ms: int = 600,
 ) -> CallToolResult:
-    """找到与模板匹配的图像并点击其中心，然后返回操作后的截图。
+    """Tap the center of a template match and return a post-action screenshot.
 
-    :param template_base64: 模板 PNG/JPEG 的 base64，可带 data: 前缀。
-    :param udid: 目标设备 UDID；留空表示第一台 USB 设备。
-    :param threshold: 匹配阈值，范围建议 0–1，默认 0.8。
-    :param index: 多个匹配项中的序号，从 0 开始。
-    :param settle_ms: 操作后等待 UI 动画再截图的毫秒数，0 表示立即截图。
+    :param template_base64: base64 PNG/JPEG template, with optional data: prefix.
+    :param udid: target device UDID; empty selects the first USB device.
+    :param threshold: normalized correlation threshold from 0 to 1.
+    :param index: zero-based match index.
+    :param settle_ms: UI settle delay before the screenshot; 0 captures now.
     """
     try:
         payload = await vision.find_image_payload(template_base64, udid, threshold)
@@ -408,15 +616,18 @@ async def ios_tap_image(
 
 
 @mcp.tool()
-async def ios_describe(udid: str = "", max_texts: int = 80) -> CallToolResult:
-    """返回同一张屏幕截图及其中的 OCR 文本、像素框和逻辑点坐标。
+async def ios_describe(
+    udid: str = "", max_texts: int = 80, min_confidence: float = 0.0
+) -> CallToolResult:
+    """Return one screenshot and OCR results derived from that same image.
 
-    :param udid: 目标设备 UDID；留空表示第一台 USB 设备。
-    :param max_texts: 最多返回的文本条数，默认 80；0 表示只返回图片。
+    :param udid: target device UDID; empty selects the first USB device.
+    :param max_texts: maximum text entries; 0 returns only the image.
+    :param min_confidence: minimum OCR confidence from 0 to 1.
     """
     try:
         png = await capture_screenshot(udid)
-        hits, pixel_size = await vision.ocr_bytes(png)
+        hits, pixel_size = await vision.ocr_bytes(png, min_confidence)
         point_size = await screen_size(udid)
         items = [hit.to_payload(pixel_size, point_size) for hit in hits]
         limit = max(0, max_texts)
@@ -445,10 +656,10 @@ async def ios_describe(udid: str = "", max_texts: int = 80) -> CallToolResult:
 
 @mcp.tool()
 async def ios_screen_size(udid: str = "") -> dict[str, int]:
-    """返回 iPhone 的逻辑分辨率（点），用于换算 ios_tap / ios_swipe 的坐标。
+    """Return the iPhone logical screen size in points for tool coordinates.
 
-    :param udid: 目标设备 UDID；留空表示第一台 USB 设备。
-    :returns: ``{"width": 393, "height": 852}`` 形式的字典。
+    :param udid: target device UDID; empty selects the first USB device.
+    :returns: a dictionary such as ``{"width": 393, "height": 852}``.
     """
     try:
         width, height = await screen_size(udid)
@@ -458,33 +669,33 @@ async def ios_screen_size(udid: str = "") -> dict[str, int]:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """构造命令行参数解析器。"""
+    """Build the command-line argument parser."""
     parser = argparse.ArgumentParser(
         prog="ios-mcp",
-        description="通过 pymobiledevice3 控制 iPhone（iOS 17+，USB）的 MCP server。",
+        description="Control an iPhone (iOS 17+, USB) through pymobiledevice3 over MCP.",
     )
     parser.add_argument(
         "--transport",
         choices=("stdio", "sse", "streamable-http"),
         default=os.getenv("IOS_MCP_TRANSPORT", "stdio"),
-        help="MCP 传输方式，默认 stdio（Claude Desktop / Cursor 使用）。",
+        help="MCP transport; stdio is the default for local clients.",
     )
     parser.add_argument(
         "--host",
         default=os.getenv("IOS_MCP_HOST", "127.0.0.1"),
-        help="SSE / HTTP 传输监听地址，默认 127.0.0.1。",
+        help="SSE/HTTP listen address (default: 127.0.0.1).",
     )
     parser.add_argument(
         "--port",
         type=int,
         default=int(os.getenv("IOS_MCP_PORT", "8000")),
-        help="SSE / HTTP 传输端口，默认 8000。",
+        help="SSE/HTTP listen port (default: 8000).",
     )
     parser.add_argument(
         "--log-level",
         default=os.getenv("IOS_MCP_LOG_LEVEL", "INFO"),
         choices=("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"),
-        help="日志级别（输出到 stderr），默认 INFO。",
+        help="Log level for stderr (default: INFO).",
     )
     parser.add_argument(
         "--version", action="version", version=f"%(prog)s {__version__}"
